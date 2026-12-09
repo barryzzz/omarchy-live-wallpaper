@@ -8,7 +8,7 @@ repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 echo "==> Uninstalling omarchy-live-wallpaper"
 
-python3 - "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)" <<'PY'
+python3 - "$repo_root" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
 from live_wallpaper.install import uninstall

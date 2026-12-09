@@ -7,11 +7,14 @@ import argparse
 import json
 import sys
 import time
+import tomllib
+from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
-from . import __version__, apply as apply_mod, paths, rotate
-from .config import VALID_SOURCES, Config, load as load_config
-from .state import load as load_state, save as save_state
+from . import __version__, apply as apply_mod, config_store, paths, rotate
+from .config import DEFAULTS, VALID_SOURCES, Config, load as load_config
+from .state import State, load as load_state, save as save_state
 
 PROG = "live-wallpaper"
 
@@ -30,7 +33,7 @@ def _fmt_remaining(seconds: float) -> str:
     return f"{int(seconds)}s"
 
 
-def _countdown(config: Config, state, now: float) -> tuple[float, bool]:
+def _countdown(config: Config, state: State, now: float) -> tuple[float, bool]:
     """Seconds until the next switch, and whether it is already due.
 
     Measured from the slot the countdown is anchored to, so a machine that was
@@ -43,8 +46,7 @@ def _countdown(config: Config, state, now: float) -> tuple[float, bool]:
     return due_at - now, due_at <= now
 
 
-def _dry_run_note(config: Config, now: float) -> dict[str, Any]:
-    state = load_state()
+def _status_payload(config: Config, state: State, now: float) -> dict[str, Any]:
     remaining, due = _countdown(config, state, now)
     return {
         "current": rotate.current_path(),
@@ -65,23 +67,21 @@ def _dry_run_note(config: Config, now: float) -> dict[str, Any]:
 
 def cmd_next(args: argparse.Namespace, config: Config) -> int:
     """Rotate now. Honours the interval unless --force."""
-    warnings: list[str] = []
     state = load_state()
     now = time.time()
 
     if getattr(args, "source_pin", None):
         # next-local / next-bing: a one-shot single-source pick, without
         # touching the configured source or the alternation rhythm.
-        pinned = Config(**{**config.as_dict(), "source": args.source_pin})
+        pinned = replace(config, source=args.source_pin)
         plan = rotate.plan(pinned, state, now=now, force=True)
         if plan.action == "apply":
-            # Record under the real config so alternation stays consistent.
             plan.warnings.append(f"pinned to {args.source_pin} for this switch")
     else:
         plan = rotate.plan(config, state, now=now, force=args.force)
 
     if args.dry_run:
-        print(json.dumps({**plan.to_dict(), **_dry_run_note(config, now)}, indent=2))
+        print(json.dumps({**plan.to_dict(), **_status_payload(config, state, now)}, indent=2))
         return 0
 
     if plan.action == "skip-empty":
@@ -128,28 +128,20 @@ def cmd_next(args: argparse.Namespace, config: Config) -> int:
     return 0
 
 
-def _local_fallback(config: Config, state, now: float):
+def _local_fallback(config: Config, state: State, now: float):
     """After a Bing failure, try any local image (ignoring the interval)."""
-    from .sources import LocalSource
-
-    local = LocalSource().candidates()
-    if not local:
-        return None
-    local_config = Config(**{**config.as_dict(), "source": "local"})
+    local_config = replace(config, source="local")
     plan = rotate.plan(local_config, state, now=now, force=True)
     if plan.candidate is None:
         return None
-    candidate = plan.candidate
-    path = rotate.materialize(candidate, local_config)
-    if not path:
-        return None
-    return candidate, path
+    path = rotate.materialize(plan.candidate, local_config)
+    return (plan.candidate, path) if path else None
 
 
 def cmd_status(args: argparse.Namespace, config: Config) -> int:
     state = load_state()
     now = time.time()
-    payload = _dry_run_note(config, now)
+    payload = _status_payload(config, state, now)
     payload["warnings"] = getattr(args, "_warnings", [])
     if args.json:
         print(json.dumps(payload, indent=2))
@@ -201,74 +193,50 @@ def cmd_config(args: argparse.Namespace, config: Config) -> int:
     return 0
 
 
-def _config_action(args: argparse.Namespace, target) -> int:
-    """`config get|set|unset|toggle` -- what the menu actions call."""
-    from .config_store import DESCRIPTIONS, read_raw, set_value
-
+def _config_action(args: argparse.Namespace, target: Path) -> int:
+    """`config get|set|unset|toggle` -- what the panel and CLI mutations call."""
     action = args.config_action
     key = args.key
 
     if action == "get":
-        raw = read_raw(target)
-        current = raw.get(key, None)
-        if current is None:
-            from .config import DEFAULTS
-            current = DEFAULTS.get(key)
-        print(_format_value(current))
+        current = config_store.read_raw(target).get(key, DEFAULTS.get(key))
+        print(config_store.format_value(current))
         return 0
 
     if action == "set":
-        if not key:
+        if not key or args.value is None:
             print("error: config set needs a key and value", file=sys.stderr)
             return 1
         # Coerce the value the way tomllib would read it back.
         try:
-            import tomllib
-
             value = tomllib.loads(f"value = {args.value}")["value"]
         except (tomllib.TOMLDecodeError, KeyError):
             value = args.value  # keep as string
         try:
-            set_value(target, key, value)
+            config_store.set_value(target, key, value)
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
-        print(f"{key} = {_format_value(value)}")
+        print(f"{key} = {config_store.format_value(value)}")
         return 0
 
     if action == "unset":
-        if not target.is_file():
-            return 0
-        lines = target.read_text(encoding="utf-8").splitlines(keepends=True)
-        import re
-
-        kept = [
-            line
-            for line in lines
-            if not (match := re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=", line)) or match.group(1) != key
-        ]
-        target.write_text("".join(kept), encoding="utf-8")
+        if not key:
+            print("error: config unset needs a key", file=sys.stderr)
+            return 1
+        config_store.unset_value(target, key)
         return 0
 
     if action == "toggle":
-        raw = read_raw(target)
-        from .config import DEFAULTS
-
-        current = raw.get(key, DEFAULTS.get(key))
+        current = config_store.read_raw(target).get(key, DEFAULTS.get(key))
         if not isinstance(current, bool):
             print(f"error: {key} is not a boolean", file=sys.stderr)
             return 1
-        set_value(target, key, not current)
-        print(f"{key} = {_format_value(not current)}")
+        config_store.set_value(target, key, not current)
+        print(f"{key} = {config_store.format_value(not current)}")
         return 0
 
     return 1
-
-
-def _format_value(value) -> str:
-    from .config_store import _format_value
-
-    return _format_value(value)
 
 
 def cmd_pool(args: argparse.Namespace, config: Config) -> int:

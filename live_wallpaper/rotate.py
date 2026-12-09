@@ -47,20 +47,22 @@ class Plan:
         }
 
 
-def build_pool(config: Config) -> list[Candidate]:
-    """Candidates to choose from, in the order sources should be tried."""
-    local = LocalSource().candidates()
-    bing = BingSource(
+def _bing_source(config: Config) -> BingSource:
+    return BingSource(
         market=config.bing_market,
         archive_days=config.bing_archive_days,
         resolution=config.bing_resolution,
-    ).candidates()
+    )
 
-    if config.source == LOCAL:
-        return local
-    if config.source == BING:
-        return bing
-    return local + bing  # "both": alternation happens in _choose
+
+def build_pool(config: Config) -> list[Candidate]:
+    """Candidates to choose from, querying only the configured source(s)."""
+    pool: list[Candidate] = []
+    if config.source in (LOCAL, "both"):
+        pool.extend(LocalSource().candidates())
+    if config.source in (BING, "both"):
+        pool.extend(_bing_source(config).candidates())
+    return pool
 
 
 def _due(state: State, config: Config, now: float) -> bool:
@@ -125,26 +127,20 @@ def plan(
     state: State,
     now: float | None = None,
     force: bool = False,
-    offline_ok: bool = True,
 ) -> Plan:
     """Decide what to do on this tick. Does not touch the wallpaper."""
     timestamp = time.time() if now is None else now
-    warnings: list[str] = []
 
     pool = build_pool(config)
     if not pool:
-        return Plan(
-            action="skip-empty",
-            reason="no wallpapers available for the configured source",
-            warnings=warnings,
-        )
+        return Plan(action="skip-empty", reason="no wallpapers available for the configured source")
 
     if not force and not _due(state, config, timestamp):
-        return Plan(action="skip-interval", reason="interval not elapsed", warnings=warnings)
+        return Plan(action="skip-interval", reason="interval not elapsed")
 
     candidate = _choose(pool, config, state)
     if candidate is None:
-        return Plan(action="skip-empty", reason="could not select a wallpaper", warnings=warnings)
+        return Plan(action="skip-empty", reason="could not select a wallpaper")
 
     # Single-image rule: with nothing else to rotate to, do not churn the
     # symlink or spam notifications on every timer tick.
@@ -152,22 +148,14 @@ def plan(
         return Plan(
             action="skip-single",
             reason="only one wallpaper available and it is already showing",
-            warnings=warnings,
         )
 
-    return Plan(action="apply", candidate=candidate, warnings=warnings)
+    return Plan(action="apply", candidate=candidate)
 
 
 def materialize(candidate: Candidate, config: Config) -> str | None:
     """Ensure the candidate exists on disk and return its path."""
-    if candidate.source == BING:
-        source = BingSource(
-            market=config.bing_market,
-            archive_days=config.bing_archive_days,
-            resolution=config.bing_resolution,
-        )
-    else:
-        source = LocalSource()
+    source = _bing_source(config) if candidate.source == BING else LocalSource()
     return source.prepare(candidate)
 
 

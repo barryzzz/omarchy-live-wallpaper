@@ -59,6 +59,14 @@ class LocalPoolTest(XdgTestCase):
         plan = rotate.plan(cfg(), State(), now=0)
         self.assertEqual(plan.action, "skip-empty")
 
+    def test_local_mode_does_not_query_bing(self):
+        from unittest import mock
+
+        self.make_images(paths.theme_backgrounds_dir(), ["a.jpg"])
+        with mock.patch.object(rotate, "BingSource", side_effect=AssertionError("Bing queried in local mode")):
+            pool = rotate.build_pool(cfg(source="local"))
+        self.assertEqual(len(pool), 1)
+
 
 class IntervalTest(XdgTestCase):
     def setUp(self):

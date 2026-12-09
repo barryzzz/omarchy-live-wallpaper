@@ -8,9 +8,32 @@ whole layout by setting XDG_* / HOME in the environment.
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 
 APP_NAME = "omarchy-live-wallpaper"
+
+
+def atomic_write(path: Path, data: str | bytes, prefix: str = ".tmp-") -> Path:
+    """Write `data` to `path` atomically via a same-directory temp file + fsync."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    is_bytes = isinstance(data, bytes)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=prefix, suffix=".tmp")
+    try:
+        mode = "wb" if is_bytes else "w"
+        kwargs = {} if is_bytes else {"encoding": "utf-8"}
+        with os.fdopen(fd, mode, **kwargs) as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return path
 
 
 def _home() -> Path:

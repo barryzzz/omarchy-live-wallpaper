@@ -9,8 +9,6 @@ rotation on every tick.
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -83,29 +81,29 @@ class State:
     def from_dict(cls, data: dict[str, Any]) -> "State":
         if not isinstance(data, dict) or data.get("version") != STATE_VERSION:
             return cls()
-        last_switch = data.get("last_switch")
-        try:
-            last_switch = float(last_switch) if last_switch is not None else None
-        except (TypeError, ValueError):
-            last_switch = None
-        base = data.get("countdown_base")
-        try:
-            base = float(base) if base is not None else None
-        except (TypeError, ValueError):
-            base = None
         image = data.get("last_image")
-        positions = data.get("positions")
-        if not isinstance(positions, dict):
-            positions = {}
-        else:
-            positions = {str(k): str(v) for k, v in positions.items() if v}
+        raw_positions = data.get("positions")
+        positions = (
+            {str(k): str(v) for k, v in raw_positions.items() if v}
+            if isinstance(raw_positions, dict)
+            else {}
+        )
         return cls(
-            last_switch=last_switch,
-            countdown_base=base,
+            last_switch=_as_float(data.get("last_switch")),
+            countdown_base=_as_float(data.get("countdown_base")),
             last_source=data.get("last_source") or None,
             last_image=str(image) if image else None,
             positions=positions,
         )
+
+
+def _as_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def load(path: Path | None = None) -> State:
@@ -113,29 +111,12 @@ def load(path: Path | None = None) -> State:
     try:
         with target.open("r", encoding="utf-8") as handle:
             return State.from_dict(json.load(handle))
-    except FileNotFoundError:
-        return State()
-    except (OSError, json.JSONDecodeError):
-        # Unreadable or corrupt: start fresh rather than crashing the timer.
+    except (FileNotFoundError, OSError, json.JSONDecodeError):
+        # Missing, unreadable, or corrupt: start fresh rather than crashing the timer.
         return State()
 
 
 def save(state: State, path: Path | None = None) -> Path:
     target = paths.state_file() if path is None else Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-
     payload = json.dumps(state.to_dict(), indent=2, sort_keys=True) + "\n"
-    fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=".state-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_name, target)
-    except BaseException:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
-    return target
+    return paths.atomic_write(target, payload, prefix=".state-")

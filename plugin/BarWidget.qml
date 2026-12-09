@@ -15,6 +15,10 @@ BarWidget {
   id: root
   moduleName: "io.github.barryzzz.live-wallpaper"
 
+  readonly property string scriptPath: decodeURIComponent(
+    String(Qt.resolvedUrl("live-wallpaper.sh")).replace(/^file:\/\//, "")
+  )
+
   // Panel lifecycle, forwarded to the Loader-loaded Panel.qml. The bar's
   // findPanelWidget resolves summon/hide by open/close/opened on this root.
   readonly property bool opened: panelLoader.item ? panelLoader.item.opened === true : false
@@ -59,10 +63,10 @@ BarWidget {
         color: button.active && button.useActiveColor ? button.activeColor : button.foreground
       }
     }
-    tooltipText: "Live wallpaper · 左键配置，中键切换"
+    tooltipText: "Live Wallpaper · 左键配置，中键立即切换"
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.LeftButton) root.toggle()
-      else if (buttonCode === Qt.MiddleButton) root.middleProc.running = true
+      else if (buttonCode === Qt.MiddleButton && !middleProc.running) middleProc.running = true
     }
   }
 
@@ -70,11 +74,8 @@ BarWidget {
   // closed. The panel refreshes itself when it next opens.
   Process {
     id: middleProc
-    command: []
+    command: [root.scriptPath, "next", "--force", "--quiet"]
     running: false
-    onRunningChanged: if (running) {
-      command = [String(Qt.resolvedUrl("live-wallpaper.sh")).replace("file://", ""), "next", "--force", "--quiet"]
-    }
     stdout: StdioCollector { waitForEnd: true }
   }
 }

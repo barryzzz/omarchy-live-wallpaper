@@ -73,4 +73,4 @@ def notify(candidate: Candidate, path: str) -> None:
 
 
 def _looks_cjk(text: str) -> bool:
-    return any("一" <= ch <= "鿿" for ch in text or "")
+    return any("\u4e00" <= ch <= "\u9fff" for ch in text or "")

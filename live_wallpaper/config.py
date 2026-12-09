@@ -49,89 +49,73 @@ class Config:
         return {f.name: getattr(self, f.name) for f in fields(self)}
 
 
-def default_config() -> Config:
-    return Config()
+def _clamp_number(
+    raw: dict[str, Any],
+    key: str,
+    cast: type[float] | type[int],
+    low: float | int,
+    high: float | int,
+    label: str,
+    warnings: list[str],
+) -> Any:
+    value = raw.get(key, DEFAULTS[key])
+    try:
+        value = cast(value)
+    except (TypeError, ValueError):
+        warnings.append(f"{key} must be {label}, got {value!r}; using default")
+        value = DEFAULTS[key]
+    if value < low or value > high:
+        warnings.append(f"{key} {value} outside {low}..{high}; clamping")
+        value = max(low, min(high, value))
+    return value
 
 
-def _warn(warnings: list[str], message: str) -> None:
-    warnings.append(message)
+def _parse_choice(
+    raw: dict[str, Any],
+    key: str,
+    valid: tuple[str, ...],
+    warnings: list[str],
+    *,
+    lowercase: bool = False,
+) -> str:
+    value = str(raw.get(key, DEFAULTS[key])).strip()
+    if lowercase:
+        value = value.lower()
+    if value not in valid:
+        warnings.append(f"{key} must be one of {', '.join(valid)}, got {value!r}; using default")
+        return DEFAULTS[key]
+    return value
 
 
 def _coerce(raw: dict[str, Any], warnings: list[str]) -> Config:
-    values: dict[str, Any] = {}
-
     known = {f.name for f in fields(Config)}
     for key in sorted(raw):
         if key not in known:
-            _warn(warnings, f"unknown option '{key}' (ignored)")
+            warnings.append(f"unknown option '{key}' (ignored)")
 
-    # interval_hours
-    interval = raw.get("interval_hours", DEFAULTS["interval_hours"])
-    try:
-        interval = float(interval)
-    except (TypeError, ValueError):
-        _warn(warnings, f"interval_hours must be a number, got {interval!r}; using default")
-        interval = DEFAULTS["interval_hours"]
-    if interval < MIN_INTERVAL_HOURS:
-        _warn(warnings, f"interval_hours {interval} is below the {MIN_INTERVAL_HOURS} minimum; clamping")
-        interval = MIN_INTERVAL_HOURS
-    elif interval > MAX_INTERVAL_HOURS:
-        _warn(warnings, f"interval_hours {interval} exceeds the {MAX_INTERVAL_HOURS} maximum; clamping")
-        interval = MAX_INTERVAL_HOURS
-    values["interval_hours"] = interval
-
-    # source
-    source = raw.get("source", DEFAULTS["source"])
-    source = str(source).strip().lower()
-    if source not in VALID_SOURCES:
-        _warn(warnings, f"source must be one of {', '.join(VALID_SOURCES)}, got {source!r}; using default")
-        source = DEFAULTS["source"]
-    values["source"] = source
-
-    # bing_market
-    market = raw.get("bing_market", DEFAULTS["bing_market"])
-    market = str(market).strip()
+    market = str(raw.get("bing_market", DEFAULTS["bing_market"])).strip()
     if not market:
-        _warn(warnings, f"bing_market is empty; using default {DEFAULTS['bing_market']!r}")
+        warnings.append(f"bing_market is empty; using default {DEFAULTS['bing_market']!r}")
         market = DEFAULTS["bing_market"]
-    values["bing_market"] = market
 
-    # bing_archive_days
-    days = raw.get("bing_archive_days", DEFAULTS["bing_archive_days"])
-    try:
-        days = int(days)
-    except (TypeError, ValueError):
-        _warn(warnings, f"bing_archive_days must be an integer, got {days!r}; using default")
-        days = DEFAULTS["bing_archive_days"]
-    if days < MIN_ARCHIVE_DAYS or days > MAX_ARCHIVE_DAYS:
-        _warn(
-            warnings,
-            f"bing_archive_days {days} outside {MIN_ARCHIVE_DAYS}..{MAX_ARCHIVE_DAYS}; clamping",
-        )
-        days = max(MIN_ARCHIVE_DAYS, min(MAX_ARCHIVE_DAYS, days))
-    values["bing_archive_days"] = days
-
-    # bing_resolution
-    resolution = raw.get("bing_resolution", DEFAULTS["bing_resolution"])
-    resolution = str(resolution).strip()
-    if resolution not in VALID_RESOLUTIONS:
-        _warn(
-            warnings,
-            f"bing_resolution must be one of {', '.join(VALID_RESOLUTIONS)}, "
-            f"got {resolution!r}; using default",
-        )
-        resolution = DEFAULTS["bing_resolution"]
-    values["bing_resolution"] = resolution
-
-    # notify
     notify = raw.get("notify", DEFAULTS["notify"])
     if isinstance(notify, str):
         notify = notify.strip().lower() in ("1", "true", "yes", "on")
     else:
         notify = bool(notify)
-    values["notify"] = notify
 
-    return Config(**values)
+    return Config(
+        interval_hours=_clamp_number(
+            raw, "interval_hours", float, MIN_INTERVAL_HOURS, MAX_INTERVAL_HOURS, "a number", warnings
+        ),
+        source=_parse_choice(raw, "source", VALID_SOURCES, warnings, lowercase=True),
+        bing_market=market,
+        bing_archive_days=_clamp_number(
+            raw, "bing_archive_days", int, MIN_ARCHIVE_DAYS, MAX_ARCHIVE_DAYS, "an integer", warnings
+        ),
+        bing_resolution=_parse_choice(raw, "bing_resolution", VALID_RESOLUTIONS, warnings),
+        notify=notify,
+    )
 
 
 def load(path: Path | None = None, warnings: list[str] | None = None) -> Config:
@@ -149,14 +133,12 @@ def load(path: Path | None = None, warnings: list[str] | None = None) -> Config:
             with target.open("rb") as handle:
                 raw = tomllib.load(handle)
         except tomllib.TOMLDecodeError as exc:
-            _warn(sink, f"{target} is not valid TOML ({exc}); using defaults")
-            raw = {}
+            sink.append(f"{target} is not valid TOML ({exc}); using defaults")
         except OSError as exc:
-            _warn(sink, f"cannot read {target} ({exc}); using defaults")
-            raw = {}
+            sink.append(f"cannot read {target} ({exc}); using defaults")
 
     if not isinstance(raw, dict):
-        _warn(sink, f"{target} must contain a TOML table; using defaults")
+        sink.append(f"{target} must contain a TOML table; using defaults")
         raw = {}
 
     return _coerce(raw, sink)

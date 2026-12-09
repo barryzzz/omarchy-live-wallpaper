@@ -116,5 +116,41 @@ class MalformedTest(XdgTestCase):
         self.assertTrue(warnings)
 
 
+class ConfigStoreTest(XdgTestCase):
+    def test_set_preserves_comments_and_order(self):
+        from live_wallpaper import config_store, paths
+
+        target = self.write_config(
+            '# header\ninterval_hours = 24  # daily\nnotify = true\n'
+        )
+        config_store.set_value(target, "interval_hours", 6.0)
+        config_store.set_value(target, "source", "local")
+        text = target.read_text(encoding="utf-8")
+        self.assertIn("interval_hours = 6  # daily\n", text)
+        self.assertLess(text.index('source = "local"'), text.index("notify = true"))
+        self.assertEqual(list(paths.app_config_dir().glob(".cfg-*")), [])
+
+    def test_unset_removes_only_target_key(self):
+        from live_wallpaper import config_store
+
+        target = self.write_config('# keep\nsource = "bing"\nnotify = false\n')
+        config_store.unset_value(target, "source")
+        text = target.read_text(encoding="utf-8")
+        self.assertIn("# keep\n", text)
+        self.assertNotIn("source =", text)
+        self.assertIn("notify = false\n", text)
+
+    def test_set_rejects_unknown_or_invalid_values(self):
+        from live_wallpaper import config_store, paths
+
+        target = paths.config_file()
+        with self.assertRaises(ValueError):
+            config_store.set_value(target, "unknown_key", 1)
+        with self.assertRaises(ValueError):
+            config_store.set_value(target, "source", "invalid")
+        with self.assertRaises(ValueError):
+            config_store.set_value(target, "bing_resolution", "8k")
+
+
 if __name__ == "__main__":
     unittest.main()

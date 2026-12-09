@@ -75,16 +75,8 @@ def install(quiet: bool = False) -> int:
 def uninstall() -> int:
     _run(["systemctl", "--user", "disable", "--now", TIMER_NAME], quiet=True)
     for name in (SERVICE_NAME, TIMER_NAME):
-        unit = paths.systemd_user_dir() / name
-        try:
-            unit.unlink()
-        except FileNotFoundError:
-            pass
-    hook = paths.omarchy_hooks_dir() / "theme-set.d" / HOOK_NAME
-    try:
-        hook.unlink()
-    except FileNotFoundError:
-        pass
+        (paths.systemd_user_dir() / name).unlink(missing_ok=True)
+    (paths.omarchy_hooks_dir() / "theme-set.d" / HOOK_NAME).unlink(missing_ok=True)
     _run(["systemctl", "--user", "daemon-reload"], quiet=True)
     print("removed: systemd timer + theme-set hook (wallpapers and cache kept)")
     return 0

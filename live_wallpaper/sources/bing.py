@@ -14,19 +14,18 @@ Images are downloaded lazily -- only the selected candidate hits the network
 from __future__ import annotations
 
 import json
-import os
 import re
-import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlencode
 
-from .. import paths
+from .. import __version__, paths
 from .base import Candidate, Source
 
 ARCHIVE_URL = "https://www.bing.com/HPImageArchive.aspx"
 REQUEST_TIMEOUT = 15
-USER_AGENT = "omarchy-live-wallpaper/0.1 (+https://github.com/)"
+USER_AGENT = f"omarchy-live-wallpaper/{__version__} (+https://github.com/)"
 
 # Guards against writing a cache file for a response that is not really a JPEG.
 IMAGE_MAGIC = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"RIFF", b"GIF8", b"BM")
@@ -36,15 +35,8 @@ class BingError(RuntimeError):
     """Any failure talking to Bing: offline, bad response, bad payload."""
 
 
-def _build_url(market: str, days: int, resolution: str) -> str:
-    from urllib.parse import urlencode
-
-    params = {
-        "format": "js",
-        "idx": "0",
-        "n": str(days),
-        "mkt": market,
-    }
+def _build_url(market: str, days: int) -> str:
+    params = {"format": "js", "idx": "0", "n": str(days), "mkt": market}
     return f"{ARCHIVE_URL}?{urlencode(params)}"
 
 
@@ -128,7 +120,7 @@ class BingSource(Source):
     # --- metadata ---------------------------------------------------------
 
     def fetch_metadata(self) -> list[dict[str, str]]:
-        url = _build_url(self.market, self.archive_days, self.resolution)
+        url = _build_url(self.market, self.archive_days)
         request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         try:
             with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:
@@ -164,7 +156,6 @@ class BingSource(Source):
     # --- download ---------------------------------------------------------
 
     def _download(self, url: str, destination: Path) -> bool:
-        destination.parent.mkdir(parents=True, exist_ok=True)
         request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         try:
             with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:
@@ -175,20 +166,9 @@ class BingSource(Source):
         if not body.startswith(IMAGE_MAGIC):
             return False
 
-        fd, tmp_name = tempfile.mkstemp(
-            dir=str(destination.parent), prefix=".dl-", suffix=".tmp"
-        )
         try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(body)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp_name, destination)
+            paths.atomic_write(destination, body, prefix=".dl-")
         except OSError:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
             return False
         return True
 
